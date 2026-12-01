@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseRates, isSane } from './parse.mjs';
-import { updateHistory, withSeed } from './history.mjs';
+import { cleanHistory, screenRates, updateHistory, withSeed } from './history.mjs';
 import { postTelegram } from './telegram.mjs';
 
 const BASE = 'https://sarafi.af/en/exchange-rates/';
@@ -37,6 +37,7 @@ const prevRates = await previous('rates.json');
 const markets = [];
 const histories = [];
 let failed = 0;
+let pending = prevRates?.pending ?? {};
 
 for (const m of MARKETS) {
   const url = BASE + m.id;
@@ -44,8 +45,12 @@ for (const m of MARKETS) {
   const seed = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, 'utf8')) : null;
   const prevHistory = withSeed(await previous(`history-${m.id}.json`), seed);
   try {
-    const rates = parseRates(await (await get(url)).text());
-    if (!isSane(rates)) throw new Error('rates failed sanity check (site layout may have changed)');
+    const parsed = parseRates(await (await get(url)).text());
+    if (!isSane(parsed)) throw new Error('rates failed sanity check (site layout may have changed)');
+    // A single wild price (source typo) keeps the previous rate until it is seen 3 runs in a row.
+    const screened = screenRates(m.id, parsed, prevRates?.markets?.find((x) => x.id === m.id)?.rates, pending);
+    const rates = screened.rates;
+    pending = screened.pending;
     const market = { ...m, url, fetchedAt: new Date(now).toISOString(), stale: false, rates };
     markets.push(market);
     histories.push(updateHistory(prevHistory, market, now));
@@ -69,7 +74,8 @@ const telegram = await postTelegram(prevRates, markets, { now });
 
 mkdirSync(OUT_DIR, { recursive: true });
 const write = (file, data) => writeFileSync(`${OUT_DIR}/${file}`, JSON.stringify(data));
-write('rates.json', { source: 'sarafi.af', sourceUrl: 'https://sarafi.af', generatedAt: new Date(now).toISOString(), markets, telegram });
-for (const h of histories) write(`history-${h.marketId}.json`, h);
+write('rates.json', { source: 'sarafi.af', sourceUrl: 'https://sarafi.af', generatedAt: new Date(now).toISOString(), markets, telegram, pending });
+// Cleaned on every run, so spikes already in the history (or the seed) disappear too.
+for (const h of histories) write(`history-${h.marketId}.json`, cleanHistory(h));
 // GitHub Pages: serve files as-is.
 writeFileSync(`${OUT_DIR}/.nojekyll`, '');

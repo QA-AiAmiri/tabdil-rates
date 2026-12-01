@@ -83,17 +83,25 @@ export function kabulStamp(now) {
   return `${DAYS_FA[k.day]} ${jd} ${MONTHS_FA[jm - 1]} ${jy} · ساعت ${hh}:${mm}`;
 }
 
-const TITLE = { change: '📊 نرخ اسعار', open: '🟢 بازار باز شد — نرخ‌های شروع روز', close: '🔴 نرخ‌های پایانی امروز' };
+const TITLE = { change: '📊 تغییر نرخ', open: '🟢 بازار باز شد — نرخ‌های شروع روز', close: '🔴 نرخ‌های پایانی امروز' };
 
-/** Plain-text message for one market, with ▲/▼ on the pairs that moved. kind: 'change' | 'open' | 'close'. */
+/**
+ * Plain-text message for one market. Opening/closing posts list every currency; a 'change' post
+ * lists only the currencies whose buy or sell moved. Up = green ▲, down = red ▼ (Telegram can't colour text).
+ */
 export function buildMessage(market, prevMarket, now = Date.now(), kind = 'change') {
   // Every line starts with Dari text, so Telegram lays the whole message out right to left.
   const lines = [TITLE[kind], `🏦 ${MARKET_FA[market.id] ?? market.name}`, `📅 ${kabulStamp(now)}`, ''];
   for (const r of market.rates.filter((x) => x.quote === 'AFN')) {
     const o = prevMarket?.rates.find((x) => x.pair === r.pair);
-    const mark = !o || r.sell === o.sell ? '' : r.sell > o.sell ? ' 🔺' : ' 🔻';
+    const moved = !!o && (r.buy !== o.buy || r.sell !== o.sell);
+    if (kind === 'change' && !moved) continue;
     const toman = r.base === 'IRR';
     const k = toman ? TOMAN / r.unit : 1;
+    // Direction from the sell rate, or the buy rate when only that one moved.
+    const diff = (r.sell !== o?.sell ? r.sell - o?.sell : r.buy - o?.buy) * k;
+    const d = diff.toFixed(r.sell * k < 1 ? 4 : 2); // same decimals as the price
+    const mark = !moved ? '' : diff > 0 ? ` 🟢▲ +${d}` : ` 🔴▼ ${d}`;
     const code = toman ? 'IRT' : r.base;
     lines.push(`${flag(r.base)} ${CURRENCY_FA[code] ?? r.name ?? code}${unitLabel(toman ? TOMAN : r.unit)}`, `خرید ${fmt(r.buy * k)} · فروش ${fmt(r.sell * k)}${mark}`, '');
   }

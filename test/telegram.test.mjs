@@ -19,12 +19,24 @@ test('only markets whose buy or sell moved count as changed', () => {
   assert.deepEqual(changedMarkets({ markets: [] }, [market('a', [usd(1, 1)])]).map((m) => m.id), ['a']);
 });
 
-test('message shows toman per 1M and marks the direction of change', () => {
-  const msg = buildMessage(market('sarai-shahzada', [usd(66.8, 66.9), irr]), market('sarai-shahzada', [usd(66.8, 66.85), irr]), Date.UTC(2026, 10, 27, 10, 0));
-  assert.match(msg, /سرای شهزاده/);
+test('change post lists only moved currencies, green up / red down', () => {
+  const eur = (buy, sell) => ({ pair: 'EUR/AFN', base: 'EUR', quote: 'AFN', unit: 1, buy, sell });
+  const msg = buildMessage(
+    market('sarai-shahzada', [usd(66.8, 66.9), eur(72.5, 72.6), irr]),
+    market('sarai-shahzada', [usd(66.8, 66.85), eur(72.6, 72.7), irr]),
+    Date.UTC(2026, 10, 27, 10, 0)
+  );
+  assert.match(msg, /^📊 تغییر نرخ$/m);
   assert.match(msg, /📅 جمعه 6 قوس 1405 · ساعت 14:30/); // Kabul is UTC+4:30; 27 Nov 2026 = 6 Qaws 1405
-  assert.match(msg, /^🇺🇸 دالر امریکایی$/m);
-  assert.match(msg, /^خرید 66\.80 · فروش 66\.90 🔺$/m);
+  assert.match(msg, /^🇺🇸 دالر امریکایی\nخرید 66\.80 · فروش 66\.90 🟢▲ \+0\.05$/m);
+  assert.match(msg, /^🇪🇺 یورو\nخرید 72\.50 · فروش 72\.60 🔴▼ -0\.10$/m);
+  assert.doesNotMatch(msg, /تومان/); // unchanged, so not listed
+});
+
+test('opening post lists every currency, toman per 1M', () => {
+  const msg = buildMessage(market('sarai-shahzada', [usd(66.8, 66.9), irr]), market('sarai-shahzada', [usd(66.8, 66.9), irr]), Date.UTC(2026, 10, 28, 3, 30), 'open');
+  assert.match(msg, /بازار باز شد/);
+  assert.match(msg, /^🇺🇸 دالر امریکایی\nخرید 66\.80 · فروش 66\.90$/m);
   assert.match(msg, /^🇮🇷 تومان ایران \(یک میلیون\)\nخرید 234\.00 · فروش 235\.00$/m);
   // Every non-empty line starts with Dari text (after an emoji), so Telegram renders it right to left.
   for (const line of msg.split('\n').filter(Boolean)) assert.match(line, /^[^\p{L}]*[؀-ۿ]/u, line);

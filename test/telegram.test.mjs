@@ -16,16 +16,16 @@ const after = [
   { id: 'da-afg-bank', rates: [rate('USD', 1, 67.4, 67.56)] }
 ];
 
-test('only changed currencies, per market, in the bold "name flags   buy▪️sell" layout', () => {
+test('only changed currencies, per market, in the "name flags   buy▪️sell" layout', () => {
   assert.equal(
     buildMessage(before, after),
     [
-      '*سرای شهزاده     خـریــد ▪️ فـروش*',
-      '*دالر امریکایی 🇺🇸🇦🇫   67.40▪️67.45*',
-      '*تومان ایران (یک میلیون) 🇮🇷🇦🇫   230.00▪️250.00*',
+      'سرای شهزاده     خـریــد ▪️ فـروش',
+      'دالر امریکایی 🇺🇸🇦🇫   67.40▪️67.45',
+      'تومان ایران (یک میلیون) 🇮🇷🇦🇫   230.00▪️250.00',
       '',
-      '*د افغانستان بانک     خـریــد ▪️ فـروش*',
-      '*دالر امریکایی 🇺🇸🇦🇫   67.40▪️67.56*'
+      'د افغانستان بانک     خـریــد ▪️ فـروش',
+      'دالر امریکایی 🇺🇸🇦🇫   67.40▪️67.56'
     ].join('\n')
   ); // EUR and Khorasan unchanged → left out
 });
@@ -35,7 +35,7 @@ test('nothing changed, or a stale market, gives no message', () => {
   assert.equal(buildMessage(before, [{ ...after[0], stale: true }]), '');
 });
 
-test('sent as Markdown only when something changed', async (t) => {
+test('sent only when something changed', async (t) => {
   const sent = [];
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
     sent.push(JSON.parse(init.body));
@@ -47,7 +47,6 @@ test('sent as Markdown only when something changed', async (t) => {
   assert.equal(sent.length, 0);
   await postTelegram(before, after, opts);
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].parse_mode, 'Markdown');
 });
 
 test('without secrets nothing is sent', async (t) => {

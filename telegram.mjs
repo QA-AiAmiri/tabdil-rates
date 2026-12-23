@@ -1,5 +1,5 @@
 // Posts one rates message to the Telegram channel listing, per market, only the currencies whose
-// buy or sell changed since the last run. Layout: bold lines, "name flags   buy▪️sell".
+// buy or sell changed since the last run. Layout: plain lines, "name flags   buy▪️sell".
 
 const MARKETS_FA = [
   ['sarai-shahzada', 'سرای شهزاده'],
@@ -20,15 +20,15 @@ const flag = (code) => [...code.slice(0, 2)].map((c) => String.fromCodePoint(0x1
 const fmt = (v) => v.toFixed(v < 1 ? 4 : 2);
 const unitLabel = (u) => (u >= 1e6 ? ' (یک میلیون)' : u >= 1000 ? ' (یک هزار)' : '');
 
-/** One bold line, e.g. "*دالر امریکایی 🇺🇸🇦🇫   67.40▪️67.45*". */
+/** One line, e.g. "دالر امریکایی 🇺🇸🇦🇫   67.40▪️67.45". */
 function line(r) {
   const toman = r.base === 'IRR';
   const k = toman ? TOMAN / r.unit : 1;
   const code = toman ? 'IRT' : r.base;
-  return `*${CURRENCY_FA[code] ?? r.name ?? code}${unitLabel(toman ? TOMAN : r.unit)} ${flag(r.base)}🇦🇫   ${fmt(r.buy * k)}▪️${fmt(r.sell * k)}*`;
+  return `${CURRENCY_FA[code] ?? r.name ?? code}${unitLabel(toman ? TOMAN : r.unit)} ${flag(r.base)}🇦🇫   ${fmt(r.buy * k)}▪️${fmt(r.sell * k)}`;
 }
 
-/** The message (Telegram Markdown), or '' when nothing changed. Stale markets are skipped. */
+/** The message (plain text), or '' when nothing changed. Stale markets are skipped. */
 export function buildMessage(prev, markets) {
   const blocks = [];
   for (const [id, title] of MARKETS_FA) {
@@ -40,7 +40,7 @@ export function buildMessage(prev, markets) {
       const o = old?.rates.find((x) => x.pair === r.pair);
       return o && (o.buy !== r.buy || o.sell !== r.sell);
     });
-    if (moved.length) blocks.push([`*${title}     خـریــد ▪️ فـروش*`, ...moved.map(line)].join('\n'));
+    if (moved.length) blocks.push([`${title}     خـریــد ▪️ فـروش`, ...moved.map(line)].join('\n'));
   }
   return blocks.join('\n\n');
 }
@@ -55,7 +55,7 @@ export async function postTelegram(prev, markets, { token = process.env.TELEGRAM
     const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chat, text, parse_mode: 'Markdown', disable_web_page_preview: true }),
+      body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
       signal: AbortSignal.timeout(15000)
     });
     const body = await res.json();

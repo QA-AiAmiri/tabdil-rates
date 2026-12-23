@@ -1,115 +1,57 @@
-// Posts rates to a Telegram channel when they changed since the last run.
+// Posts one rates message (all three markets) to the Telegram channel whenever a number in it changes.
 
-const MARKET_FA = { 'sarai-shahzada': 'سرای شهزاده', 'khorasan-market': 'بازار خراسان', 'da-afg-bank': 'د افغانستان بانک' };
-const TOMAN = 1_000_000; // sarafi's "IRR" is really toman; shown per 1M like the app
-
-/** Kabul calendar date, weekday (0 = Sunday) and minutes since midnight. */
-export function kabulClock(now) {
-  const p = Object.fromEntries(
-    new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kabul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' })
-      .formatToParts(now)
-      .map((x) => [x.type, x.value])
-  );
-  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday);
-  return { date: `${p.year}-${p.month}-${p.day}`, day, minutes: Number(p.hour) * 60 + Number(p.minute) };
-}
-
-
-/** Fresh markets whose buy or sell moved for any pair compared with the previous file. */
-export function changedMarkets(prev, markets) {
-  if (!prev) return []; // first run: nothing to compare against
-  return markets.filter((m) => {
-    if (m.stale) return false;
-    const old = prev.markets?.find((x) => x.id === m.id);
-    if (!old) return true;
-    return m.rates.some((r) => {
-      const o = old.rates.find((x) => x.pair === r.pair);
-      return !o || o.buy !== r.buy || o.sell !== r.sell;
-    });
-  });
-}
-
-const flag = (code) => [...code.slice(0, 2)].map((c) => String.fromCodePoint(0x1f1e6 + c.charCodeAt(0) - 65)).join('');
-const fmt = (v) => v.toFixed(v < 1 ? 4 : 2);
-const unitLabel = (u) => (u >= 1e6 ? ' (یک میلیون)' : u >= 1000 ? ' (یک هزار)' : '');
-
-// Same Dari names as the app (tabdil-mobile/src/locales/fa/translation.json → currency).
-const CURRENCY_FA = {
-  USD: 'دالر امریکایی', EUR: 'یورو', GBP: 'پوند انگلیس', INR: 'روپیه هند', IRT: 'تومان ایران', PKR: 'کلدار پاکستان',
-  SAR: 'ریال سعودی', AED: 'درهم امارات', CHF: 'فرانک سویس', CNY: 'یوان چین', AUD: 'دالر استرالیا', CAD: 'دالر کانادا',
-  RUB: 'روبل روسیه', DKK: 'کرون دنمارک', SEK: 'کرون سویدن', NOK: 'کرون ناروی', TRY: 'لیره ترکیه', KWD: 'دینار کویت',
-  QAR: 'ریال قطر', BHD: 'دینار بحرین', JPY: 'ین جاپان'
+// sarafi.af has no USD/PKR or AFN/PKR pair: both are derived from USD/AFN and PKR/AFN.
+const per1 = (r) => ({ buy: r.buy / r.unit, sell: r.sell / r.unit });
+const LINES = {
+  usdAfn: { dp: 2, calc: (q) => q.USD && [q.USD.buy, q.USD.sell] },
+  // PKR per 1 USD: buy USD for PKR at USD.buy and PKR.sell.
+  usdPkr: { dp: 2, calc: (q) => q.USD && q.PKR && [q.USD.buy / per1(q.PKR).sell, q.USD.sell / per1(q.PKR).buy] },
+  // PKR per 1000 AFN.
+  afnPkr: { dp: 0, calc: (q) => q.PKR && [1000 / per1(q.PKR).sell, 1000 / per1(q.PKR).buy] },
+  // AFN per 1,000,000 toman (sarafi's "IRR" is really toman).
+  irtAfn: { dp: 1, calc: (q) => q.IRR && [per1(q.IRR).buy * 1e6, per1(q.IRR).sell * 1e6] }
 };
-const DAYS_FA = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه'];
-const MONTHS_FA = ['حمل', 'ثور', 'جوزا', 'سرطان', 'اسد', 'سنبله', 'میزان', 'عقرب', 'قوس', 'جدی', 'دلو', 'حوت'];
 
-/** Gregorian → Solar Hijri [year, month, day] (same method as the app's src/utils/jalali.ts). */
-export function toJalali(gy, gm, gd) {
-  const before = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
-  const gy2 = gm > 2 ? gy + 1 : gy;
-  let days = 355666 + 365 * gy + Math.floor((gy2 + 3) / 4) - Math.floor((gy2 + 99) / 100) + Math.floor((gy2 + 399) / 400) + gd + before[gm - 1];
-  let jy = -1595 + 33 * Math.floor(days / 12053);
-  days %= 12053;
-  jy += 4 * Math.floor(days / 1461);
-  days %= 1461;
-  if (days > 365) {
-    jy += Math.floor((days - 1) / 365);
-    days = (days - 1) % 365;
-  }
-  return days < 186 ? [jy, 1 + Math.floor(days / 31), 1 + (days % 31)] : [jy, 7 + Math.floor((days - 186) / 30), 1 + ((days - 186) % 30)];
-}
+// The channel's layout: market heading, then [label, line] rows, exactly as the owner wrote them.
+const LAYOUT = [
+  { id: 'sarai-shahzada', title: 'سرای شهزاده    ', rows: [['دالـــر به افغانۍ 🇺🇸🇦🇫   ', 'usdAfn'], ['افغانۍ کالدار 🇦🇫🇵🇰    ', 'afnPkr'], ['تومن بـه افغان🇮🇷🇦🇫   ', 'irtAfn']] },
+  { id: 'khorasan-market', title: 'خراسان مارکیت     ', rows: [['دالـــر کــالدار 🇺🇸🇵🇰 ', 'usdPkr'], ['دالـــر افغانۍ 🇺🇸🇦🇫   ', 'usdAfn'], ['افغانۍ کالدار 🇦🇫🇵🇰    ', 'afnPkr']] },
+  { id: 'da-afg-bank', title: 'د افغانستان بانک     ', rows: [['دالـــر کــالدار 🇺🇸🇵🇰 ', 'usdPkr'], ['دالـــر افغانۍ 🇺🇸🇦🇫   ', 'usdAfn'], ['افغانۍ کالدار 🇦🇫🇵🇰    ', 'afnPkr']] }
+];
 
-/** "شنبه 7 قوس 1405 · ساعت 14:30" in Kabul time. */
-export function kabulStamp(now) {
-  const k = kabulClock(now);
-  const [y, m, d] = k.date.split('-').map(Number);
-  const [jy, jm, jd] = toJalali(y, m, d);
-  const hh = String(Math.floor(k.minutes / 60)).padStart(2, '0');
-  const mm = String(k.minutes % 60).padStart(2, '0');
-  return `${DAYS_FA[k.day]} ${jd} ${MONTHS_FA[jm - 1]} ${jy} · ساعت ${hh}:${mm}`;
-}
-
-/**
- * Plain-text message for one market listing only the currencies whose buy or sell moved.
- * Up = green ▲, down = red ▼ (Telegram can't colour text).
- */
-export function buildMessage(market, prevMarket, now = Date.now()) {
-  // Every line starts with Dari text, so Telegram lays the whole message out right to left.
-  const lines = ['📊 تغییر نرخ', `🏦 ${MARKET_FA[market.id] ?? market.name}`, `📅 ${kabulStamp(now)}`, ''];
-  for (const r of market.rates.filter((x) => x.quote === 'AFN')) {
-    const o = prevMarket?.rates.find((x) => x.pair === r.pair);
-    const moved = !!o && (r.buy !== o.buy || r.sell !== o.sell);
-    if (!moved) continue;
-    const toman = r.base === 'IRR';
-    const k = toman ? TOMAN / r.unit : 1;
-    // Direction from the sell rate, or the buy rate when only that one moved.
-    const diff = (r.sell !== o?.sell ? r.sell - o?.sell : r.buy - o?.buy) * k;
-    const d = diff.toFixed(r.sell * k < 1 ? 4 : 2); // same decimals as the price
-    const mark = diff > 0 ? ` 🟢▲ +${d}` : ` 🔴▼ ${d}`;
-    const code = toman ? 'IRT' : r.base;
-    lines.push(`${flag(r.base)} ${CURRENCY_FA[code] ?? r.name ?? code}${unitLabel(toman ? TOMAN : r.unit)}`, `خرید ${fmt(r.buy * k)} · فروش ${fmt(r.sell * k)}${mark}`, '');
-  }
-  lines.push('منبع: sarafi.af · اپ تبدیل');
-  return lines.join('\n');
-}
-
-/** One post per market whose rates changed. Never throws: a Telegram problem must not stop the rates deploy. */
-export async function postTelegram(prev, markets, { now = Date.now(), token = process.env.TELEGRAM_BOT_TOKEN, chat = process.env.TELEGRAM_CHAT_ID } = {}) {
-  if (!token || !chat) return console.log('telegram: secrets not set, skipping');
-  const changed = changedMarkets(prev, markets);
-  if (!changed.length) console.log('telegram: no rate changes, nothing sent');
-  for (const m of changed) {
-    try {
-      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: chat, text: buildMessage(m, prev?.markets?.find((x) => x.id === m.id), now), disable_web_page_preview: true }),
-        signal: AbortSignal.timeout(15000)
-      });
-      const body = await res.json();
-      console.log(body.ok ? `telegram: sent ${m.id}` : `telegram: ${m.id} failed: ${body.description}`);
-    } catch (e) {
-      console.error(`telegram: ${m.id} failed: ${e.message}`);
+/** The whole message in Telegram Markdown (each line bold). Markets or pairs that are missing are left out. */
+export function buildMessage(markets = []) {
+  const blocks = [];
+  for (const { id, title, rows } of LAYOUT) {
+    const m = markets.find((x) => x.id === id);
+    if (!m) continue;
+    const q = Object.fromEntries(m.rates.filter((r) => r.quote === 'AFN').map((r) => [r.base, r]));
+    const lines = [`*${title}خـریــد ▪️ فـروش*`];
+    for (const [label, key] of rows) {
+      const v = LINES[key].calc(q);
+      if (v) lines.push(`*${label}${v[0].toFixed(LINES[key].dp)}▪️${v[1].toFixed(LINES[key].dp)}*`);
     }
+    if (lines.length > 1) blocks.push(lines.join('\n'));
+  }
+  return blocks.join('\n\n');
+}
+
+/** Sends the message when it differs from the previous run's. Never throws: a Telegram problem must not stop the rates deploy. */
+export async function postTelegram(prev, markets, { token = process.env.TELEGRAM_BOT_TOKEN, chat = process.env.TELEGRAM_CHAT_ID } = {}) {
+  if (!token || !chat) return console.log('telegram: secrets not set, skipping');
+  if (!prev) return console.log('telegram: first run, nothing to compare with');
+  const text = buildMessage(markets);
+  if (!text || text === buildMessage(prev.markets)) return console.log('telegram: no change in the posted rates, nothing sent');
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chat, text, parse_mode: 'Markdown', disable_web_page_preview: true }),
+      signal: AbortSignal.timeout(15000)
+    });
+    const body = await res.json();
+    console.log(body.ok ? 'telegram: sent' : `telegram: failed: ${body.description}`);
+  } catch (e) {
+    console.error(`telegram: failed: ${e.message}`);
   }
 }

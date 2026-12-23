@@ -69,7 +69,7 @@ if (failed === MARKETS.length) {
   process.exit(1);
 }
 
-await postTelegram(prevRates, markets, { now });
+await postTelegram(prevRates, markets);
 
 mkdirSync(OUT_DIR, { recursive: true });
 const write = (file, data) => writeFileSync(`${OUT_DIR}/${file}`, JSON.stringify(data));

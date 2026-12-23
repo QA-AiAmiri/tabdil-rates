@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildMessage, changedMarkets, kabulClock, postTelegram, session, toJalali } from '../telegram.mjs';
+import { buildMessage, changedMarkets, kabulClock, postTelegram, toJalali } from '../telegram.mjs';
 
 test('Solar Hijri conversion matches known dates', () => {
   assert.deepEqual(toJalali(2025, 3, 21), [1404, 1, 1]);
@@ -33,53 +33,33 @@ test('change post lists only moved currencies, green up / red down', () => {
   assert.doesNotMatch(msg, /تومان/); // unchanged, so not listed
 });
 
-test('opening post lists every currency, toman per 1M', () => {
-  const msg = buildMessage(market('sarai-shahzada', [usd(66.8, 66.9), irr]), market('sarai-shahzada', [usd(66.8, 66.9), irr]), Date.UTC(2026, 10, 28, 3, 30), 'open');
-  assert.match(msg, /بازار باز شد/);
-  assert.match(msg, /^🇺🇸 دالر امریکایی\nخرید 66\.80 · فروش 66\.90$/m);
-  assert.match(msg, /^🇮🇷 تومان ایران \(یک میلیون\)\nخرید 234\.00 · فروش 235\.00$/m);
+test('toman is shown per 1M', () => {
+  const msg = buildMessage(market('sarai-shahzada', [{ ...irr, sell: 0.236 }]), market('sarai-shahzada', [irr]), Date.UTC(2026, 10, 28, 3, 30));
+  assert.match(msg, /^🇮🇷 تومان ایران \(یک میلیون\)\nخرید 234\.00 · فروش 236\.00 🟢▲ \+1\.00$/m);
   // Every non-empty line starts with Dari text (after an emoji), so Telegram renders it right to left.
   for (const line of msg.split('\n').filter(Boolean)) assert.match(line, /^[^\p{L}]*[؀-ۿ]/u, line);
 });
 
-test('without secrets nothing is sent', async () => {
-  const state = await postTelegram({ markets: [], telegram: { openDate: 'x' } }, [market('a', [usd(1, 1)])], { token: '', chat: '' });
-  assert.deepEqual(state, { openDate: 'x' });
+test('without secrets nothing is sent', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
+  await postTelegram({ markets: [] }, [market('a', [usd(1, 1)])], { token: '', chat: '' });
+  assert.equal(fetch.mock.callCount(), 0);
 });
-
-// Kabul is UTC+4:30. 2026-11-28 is a Saturday, 2026-11-27 a Friday.
-const kabul = (d, hh, mm) => Date.UTC(2026, 10, d, hh, mm) - 4.5 * 3600_000;
 
 test('kabulClock reads the Kabul date, weekday and time', () => {
-  assert.deepEqual(kabulClock(kabul(28, 8, 0)), { date: '2026-11-28', day: 6, minutes: 480 });
+  assert.deepEqual(kabulClock(Date.UTC(2026, 10, 28, 3, 30)), { date: '2026-11-28', day: 6, minutes: 480 });
 });
 
-test('opening at 08:00 and closing at 16:00, once a day, never on Friday', () => {
-  assert.equal(session(kabul(28, 7, 30)), null);
-  assert.equal(session(kabul(28, 8, 0)), 'open');
-  assert.equal(session(kabul(28, 8, 30), { openDate: '2026-11-28' }), null);
-  assert.equal(session(kabul(28, 16, 0), { openDate: '2026-11-28' }), 'close');
-  assert.equal(session(kabul(28, 16, 30), { openDate: '2026-11-28', closeDate: '2026-11-28' }), null);
-  assert.equal(session(kabul(27, 10, 0)), null);
-  assert.equal(session(kabul(29, 8, 0), { openDate: '2026-11-28' }), 'open'); // new day
-});
-
-test('opening post goes to every fresh market and is remembered', async (t) => {
+test('only markets that changed get a post; unchanged and stale ones do not', async (t) => {
   const sent = [];
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
     sent.push(JSON.parse(init.body).text);
     return { json: async () => ({ ok: true }) };
   });
-  const prev = { markets: [market('sarai-shahzada', [usd(66.8, 66.85)])] };
-  const now = [market('sarai-shahzada', [usd(66.8, 66.85)]), market('da-afg-bank', [usd(66.9, 67)]), market('khorasan-market', [usd(1, 1)], true)];
-  const state = await postTelegram(prev, now, { now: kabul(28, 8, 0), token: 't', chat: 'c' });
-  assert.equal(sent.length, 2); // stale market skipped
-  assert.match(sent[0], /بازار باز شد/);
-  assert.deepEqual(state, { openDate: '2026-11-28' });
-});
-
-test('a failed opening post is retried on the next run', async (t) => {
-  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: false, description: 'down' }) }));
-  const state = await postTelegram({ markets: [] }, [market('a', [usd(1, 1)])], { now: kabul(28, 8, 0), token: 't', chat: 'c' });
-  assert.deepEqual(state, {});
+  const prev = { markets: [market('sarai-shahzada', [usd(66.8, 66.85)]), market('da-afg-bank', [usd(66.9, 67)])] };
+  const now = [market('sarai-shahzada', [usd(66.8, 66.85)]), market('da-afg-bank', [usd(66.9, 67.1)]), market('khorasan-market', [usd(1, 1)], true)];
+  await postTelegram(prev, now, { now: Date.UTC(2026, 10, 28, 3, 30), token: 't', chat: 'c' });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /د افغانستان بانک/);
+  assert.doesNotMatch(sent[0], /بازار باز شد/);
 });

@@ -69,12 +69,11 @@ if (failed === MARKETS.length) {
   process.exit(1);
 }
 
-// Posted before writing: rates.json carries which opening/closing posts already went out today.
-const telegram = await postTelegram(prevRates, markets, { now });
+await postTelegram(prevRates, markets, { now });
 
 mkdirSync(OUT_DIR, { recursive: true });
 const write = (file, data) => writeFileSync(`${OUT_DIR}/${file}`, JSON.stringify(data));
-write('rates.json', { source: 'sarafi.af', sourceUrl: 'https://sarafi.af', generatedAt: new Date(now).toISOString(), markets, telegram, pending });
+write('rates.json', { source: 'sarafi.af', sourceUrl: 'https://sarafi.af', generatedAt: new Date(now).toISOString(), markets, pending });
 // Cleaned on every run, so spikes already in the history (or the seed) disappear too.
 for (const h of histories) write(`history-${h.marketId}.json`, cleanHistory(h));
 // GitHub Pages: serve files as-is.

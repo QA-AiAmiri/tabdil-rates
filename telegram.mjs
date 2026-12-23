@@ -1,13 +1,7 @@
-// Posts rates to a Telegram channel: once when the market opens, once when it closes,
-// and in between only when they changed since the last run.
+// Posts rates to a Telegram channel when they changed since the last run.
 
 const MARKET_FA = { 'sarai-shahzada': 'سرای شهزاده', 'khorasan-market': 'بازار خراسان', 'da-afg-bank': 'د افغانستان بانک' };
 const TOMAN = 1_000_000; // sarafi's "IRR" is really toman; shown per 1M like the app
-
-// Market hours, Kabul time: Saturday–Thursday 08:00–16:00, Friday closed. Same as the app.
-const OPEN_MIN = 8 * 60;
-const CLOSE_MIN = 16 * 60;
-const FRIDAY = 5;
 
 /** Kabul calendar date, weekday (0 = Sunday) and minutes since midnight. */
 export function kabulClock(now) {
@@ -20,14 +14,6 @@ export function kabulClock(now) {
   return { date: `${p.year}-${p.month}-${p.day}`, day, minutes: Number(p.hour) * 60 + Number(p.minute) };
 }
 
-/** 'open' or 'close' when this run should post the day's opening/closing rates, else null. */
-export function session(now, state = {}) {
-  const k = kabulClock(now);
-  if (k.day === FRIDAY) return null;
-  if (k.minutes >= CLOSE_MIN) return state.closeDate === k.date ? null : 'close';
-  if (k.minutes >= OPEN_MIN) return state.openDate === k.date ? null : 'open';
-  return null;
-}
 
 /** Fresh markets whose buy or sell moved for any pair compared with the previous file. */
 export function changedMarkets(prev, markets) {
@@ -83,25 +69,23 @@ export function kabulStamp(now) {
   return `${DAYS_FA[k.day]} ${jd} ${MONTHS_FA[jm - 1]} ${jy} · ساعت ${hh}:${mm}`;
 }
 
-const TITLE = { change: '📊 تغییر نرخ', open: '🟢 بازار باز شد — نرخ‌های شروع روز', close: '🔴 نرخ‌های پایانی امروز' };
-
 /**
- * Plain-text message for one market. Opening/closing posts list every currency; a 'change' post
- * lists only the currencies whose buy or sell moved. Up = green ▲, down = red ▼ (Telegram can't colour text).
+ * Plain-text message for one market listing only the currencies whose buy or sell moved.
+ * Up = green ▲, down = red ▼ (Telegram can't colour text).
  */
-export function buildMessage(market, prevMarket, now = Date.now(), kind = 'change') {
+export function buildMessage(market, prevMarket, now = Date.now()) {
   // Every line starts with Dari text, so Telegram lays the whole message out right to left.
-  const lines = [TITLE[kind], `🏦 ${MARKET_FA[market.id] ?? market.name}`, `📅 ${kabulStamp(now)}`, ''];
+  const lines = ['📊 تغییر نرخ', `🏦 ${MARKET_FA[market.id] ?? market.name}`, `📅 ${kabulStamp(now)}`, ''];
   for (const r of market.rates.filter((x) => x.quote === 'AFN')) {
     const o = prevMarket?.rates.find((x) => x.pair === r.pair);
     const moved = !!o && (r.buy !== o.buy || r.sell !== o.sell);
-    if (kind === 'change' && !moved) continue;
+    if (!moved) continue;
     const toman = r.base === 'IRR';
     const k = toman ? TOMAN / r.unit : 1;
     // Direction from the sell rate, or the buy rate when only that one moved.
     const diff = (r.sell !== o?.sell ? r.sell - o?.sell : r.buy - o?.buy) * k;
     const d = diff.toFixed(r.sell * k < 1 ? 4 : 2); // same decimals as the price
-    const mark = !moved ? '' : diff > 0 ? ` 🟢▲ +${d}` : ` 🔴▼ ${d}`;
+    const mark = diff > 0 ? ` 🟢▲ +${d}` : ` 🔴▼ ${d}`;
     const code = toman ? 'IRT' : r.base;
     lines.push(`${flag(r.base)} ${CURRENCY_FA[code] ?? r.name ?? code}${unitLabel(toman ? TOMAN : r.unit)}`, `خرید ${fmt(r.buy * k)} · فروش ${fmt(r.sell * k)}${mark}`, '');
   }
@@ -109,45 +93,23 @@ export function buildMessage(market, prevMarket, now = Date.now(), kind = 'chang
   return lines.join('\n');
 }
 
-/**
- * Opening/closing post for every fresh market when the session starts or ends, otherwise one post
- * per changed market. Returns the posting state ({ openDate, closeDate }) to keep in rates.json.
- * Never throws: a Telegram problem must not stop the rates deploy.
- */
+/** One post per market whose rates changed. Never throws: a Telegram problem must not stop the rates deploy. */
 export async function postTelegram(prev, markets, { now = Date.now(), token = process.env.TELEGRAM_BOT_TOKEN, chat = process.env.TELEGRAM_CHAT_ID } = {}) {
-  const state = { ...prev?.telegram };
-  if (!token || !chat) {
-    console.log('telegram: secrets not set, skipping');
-    return state;
-  }
-  const send = async (m, kind) => {
+  if (!token || !chat) return console.log('telegram: secrets not set, skipping');
+  const changed = changedMarkets(prev, markets);
+  if (!changed.length) console.log('telegram: no rate changes, nothing sent');
+  for (const m of changed) {
     try {
       const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: chat, text: buildMessage(m, prev?.markets?.find((x) => x.id === m.id), now, kind), disable_web_page_preview: true }),
+        body: JSON.stringify({ chat_id: chat, text: buildMessage(m, prev?.markets?.find((x) => x.id === m.id), now), disable_web_page_preview: true }),
         signal: AbortSignal.timeout(15000)
       });
       const body = await res.json();
-      console.log(body.ok ? `telegram: sent ${kind} ${m.id}` : `telegram: ${m.id} failed: ${body.description}`);
-      return body.ok;
+      console.log(body.ok ? `telegram: sent ${m.id}` : `telegram: ${m.id} failed: ${body.description}`);
     } catch (e) {
       console.error(`telegram: ${m.id} failed: ${e.message}`);
-      return false;
     }
-  };
-
-  const kind = session(now, state);
-  if (kind) {
-    const fresh = markets.filter((m) => !m.stale);
-    let ok = false;
-    for (const m of fresh) ok = (await send(m, kind)) || ok;
-    // Marked done only if something went out, so a Telegram outage retries on the next run.
-    if (ok) state[`${kind}Date`] = kabulClock(now).date;
-    return state;
   }
-  const changed = changedMarkets(prev, markets);
-  if (!changed.length) console.log('telegram: no rate changes, nothing sent');
-  for (const m of changed) await send(m, 'change');
-  return state;
 }

@@ -1,5 +1,5 @@
 // Posts one rates message to the Telegram channel listing, per market, only the currencies whose
-// buy or sell changed since the last run. Layout: plain lines, "name flags   buy▪️sell".
+// buy or sell changed since the last run. Layout: plain lines, "name   buy▪️sell".
 
 const MARKETS_FA = [
   ['sarai-shahzada', 'سرای شهزاده'],
@@ -16,16 +16,15 @@ const CURRENCY_FA = {
   QAR: 'ریال قطر', BHD: 'دینار بحرین', JPY: 'ین جاپان'
 };
 
-const flag = (code) => [...code.slice(0, 2)].map((c) => String.fromCodePoint(0x1f1e6 + c.charCodeAt(0) - 65)).join('');
 const fmt = (v) => v.toFixed(v < 1 ? 4 : 2);
 const unitLabel = (u) => (u >= 1e6 ? ' (یک میلیون)' : u >= 1000 ? ' (یک هزار)' : '');
 
-/** One line, e.g. "دالر امریکایی 🇺🇸🇦🇫   67.40▪️67.45". */
+/** One line, e.g. "دالر امریکایی   67.40▪️67.45". */
 function line(r) {
   const toman = r.base === 'IRR';
   const k = toman ? TOMAN / r.unit : 1;
   const code = toman ? 'IRT' : r.base;
-  return `${CURRENCY_FA[code] ?? r.name ?? code}${unitLabel(toman ? TOMAN : r.unit)} ${flag(r.base)}🇦🇫   ${fmt(r.buy * k)}▪️${fmt(r.sell * k)}`;
+  return `${CURRENCY_FA[code] ?? r.name ?? code}${unitLabel(toman ? TOMAN : r.unit)}   ${fmt(r.buy * k)}▪️${fmt(r.sell * k)}`;
 }
 
 /** The message (plain text), or '' when nothing changed. Stale markets are skipped. */
